@@ -1,5 +1,6 @@
 inventory.ini
 .env
+.media-ops.env
 config/.init-state
 .ansible
 .credentials/

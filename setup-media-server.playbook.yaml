@@ -345,6 +345,42 @@
         - setup
         - directories
 
+    # Keep Jellyfin scanning when the last movie is deleted, but never put a
+    # marker on the fallback filesystem of an unmounted library volume.
+    - name: Check the configured media volume is mounted before adding a scan marker
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - -c
+          - |
+            if expected=$(findmnt --fstab --evaluate -n -o SOURCE -M "$1"); then
+              actual=$(findmnt -n -o SOURCE -M "$1") || exit 1
+              [[ "$expected" == "$actual" || ( "$expected" -ef "$actual" ) ]]
+            fi
+          - bash
+          - "{{ media_dir }}"
+      changed_when: false
+      check_mode: false
+      tags:
+        - setup
+        - directories
+        - config
+        - jellyfin_keep
+
+    - name: Keep the Jellyfin Movies directory scannable when it has no media
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ media_dir }}/movies/.keep"
+        force: false
+        mode: "0644"
+        owner: "{{ ansible_facts.user_uid }}"
+        group: "{{ ansible_facts.user_gid }}"
+      tags:
+        - setup
+        - directories
+        - config
+        - jellyfin_keep
+
     - name: Create configuration directories
       file:
         path: "{{ root_dir }}/{{ item }}"
@@ -619,6 +655,24 @@
         - setup
         - config
 
+    - name: Copy optional media operations tools
+      copy:
+        src: "{{ item }}"
+        dest: "{{ root_dir }}/{{ item }}"
+        mode: "0644"
+        owner: "{{ ansible_facts.user_uid }}"
+        group: "{{ ansible_facts.user_gid }}"
+      loop:
+        - compose.media-ops.yaml
+        - scripts/media_api.py
+        - scripts/media_dashboard.py
+        - scripts/media_dashboard.html
+        - scripts/media_cleanup.py
+      tags:
+        - setup
+        - config
+        - media_ops
+
     - name: Start media server stack
       become: yes
       community.docker.docker_compose_v2:
@@ -659,6 +713,19 @@
       tags:
         - init
         - setup
+
+    - name: Reconcile the explicitly selected duplicate Seerr Radarr integration
+      command:
+        argv:
+          - "{{ root_dir }}/scripts/init-services.sh"
+          - reconcile-seerr-radarr
+          - "{{ seerr_radarr_keep_id | default('') | string }}"
+          - "{{ seerr_radarr_remove_id | default('') | string }}"
+      register: seerr_radarr_reconciliation
+      changed_when: "'and started Radarr scan' in seerr_radarr_reconciliation.stdout"
+      when: seerr_radarr_keep_id is defined or seerr_radarr_remove_id is defined
+      tags:
+        - init
 
     - name: Verify service health endpoints
       uri:

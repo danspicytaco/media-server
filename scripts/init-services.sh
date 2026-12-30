@@ -503,6 +503,46 @@ apply_quality_profiles() {
 
 # --- Seerr --------------------------------------------------------------------
 
+reconcile_seerr_radarr() (
+  local base="$1" keep="$2" remove="$3" jar login servers
+  [[ "${keep}" =~ ^(0|[1-9][0-9]*)$ && "${remove}" =~ ^(0|[1-9][0-9]*)$ && "${keep}" != "${remove}" ]] \
+    || die "Specify distinct Radarr integration IDs to keep and remove"
+  jar="$(mktemp)"
+  trap 'rm -f "$jar"' EXIT
+
+  seerr_request() {
+    local method="$1" path="$2" csrf
+    shift 2
+    csrf="$(awk '$6 == "XSRF-TOKEN" { token = $7 } END { print token }' "${jar}")"
+    curl -fsS --max-time 15 -b "${jar}" -c "${jar}" -X "${method}" \
+      -H "X-XSRF-TOKEN: ${csrf}" "${base}/api/v1/${path}" "$@"
+  }
+
+  seerr_request GET status >/dev/null
+  login="$(jq -cn --arg username "${JELLYFIN_USERNAME}" --arg password "${JELLYFIN_PASSWORD}" '{username: $username, password: $password}')"
+  printf '%s' "${login}" | seerr_request POST auth/jellyfin -H 'Content-Type: application/json' --data-binary @- >/dev/null
+
+  servers="$(seerr_request GET settings/radarr | jq -ce '[.[] | {id, hostname, port, baseUrl: (.baseUrl // ""), useSsl: (.useSsl // false), is4k, activeDirectory, isDefault, syncEnabled}]')"
+  jq -e --argjson keep "${keep}" --argjson remove "${remove}" '
+    def target: {hostname, port, baseUrl, useSsl, is4k, activeDirectory};
+    (map(select(.id == $keep)) | first) as $retained |
+    (map(select(.id == $remove)) | first) as $duplicate |
+    $retained.isDefault == true and $retained.syncEnabled == true and
+    ($duplicate == null or ($duplicate.isDefault == false and ($retained | target) == ($duplicate | target)))
+  ' <<< "${servers}" >/dev/null || die "Radarr entries are not a verified duplicate with sync enabled on the retained default"
+  if ! jq -e --argjson remove "${remove}" 'any(.[]; .id == $remove)' <<< "${servers}" >/dev/null; then
+    log "Seerr Radarr integration ${remove} already absent"
+    return
+  fi
+  seerr_request GET "service/radarr/${keep}" >/dev/null
+  seerr_request DELETE "settings/radarr/${remove}" >/dev/null
+  seerr_request GET service/radarr | jq -e --argjson keep "${keep}" --argjson remove "${remove}" '
+    any(.[]; .id == $keep and .isDefault == true) and all(.[]; .id != $remove)
+  ' >/dev/null || die "Seerr Radarr integration removal did not persist"
+  seerr_request POST settings/jobs/radarr-scan/run >/dev/null
+  echo "Seerr Radarr integration ${remove} removed; retained ${keep} and started Radarr scan"
+)
+
 setup_seerr() {
   if is_done "seerr"; then
     log "Seerr already initialised, skipping"
@@ -626,10 +666,15 @@ setup_seerr() {
   log "Network settings configured"
 
   log "Configuring Seerr Radarr server"
-  curl -s -X POST "${base}/api/v1/settings/radarr" \
-    -H "Content-Type: application/json" \
-    -H "Cookie: ${session_cookie}" \
-    -d "$(jq -c '.radarrServer' "${init_config}")" >/dev/null || true
+  local radarr_exists
+  radarr_exists="$(curl -fsS "${base}/api/v1/settings/radarr" -H "Cookie: ${session_cookie}" | jq -c --slurpfile init "${init_config}" '
+    def target: {hostname, port, baseUrl: (.baseUrl // ""), useSsl: (.useSsl // false), is4k};
+    ($init[0].radarrServer | target) as $wanted | any(.[]; target == $wanted)
+  ')"
+  if [[ "${radarr_exists}" == "false" ]]; then
+    jq -c '.radarrServer' "${init_config}" | curl -fsS -X POST "${base}/api/v1/settings/radarr" \
+      -H "Content-Type: application/json" -H "Cookie: ${session_cookie}" --data-binary @- >/dev/null
+  fi
   log "Radarr settings configured"
 
   log "Configuring Seerr Sonarr server"
@@ -666,5 +711,9 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
+  if [[ "${1:-}" == "reconcile-seerr-radarr" ]]; then
+    reconcile_seerr_radarr "https://${SERVER_DOMAIN}" "${2:-}" "${3:-}"
+  else
+    main "$@"
+  fi
 fi

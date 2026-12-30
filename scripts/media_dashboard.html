@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media operations</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; }
+  header, nav, #resources { display: flex; gap: 1rem; flex-wrap: wrap; align-items: baseline; }
+  h1 { margin: 0; } nav { margin-left: auto; }
+  section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; }
+  article { border: 1px solid GrayText; border-radius: .6rem; padding: .75rem 1rem; overflow-wrap: anywhere; }
+  h2 { font-size: 1rem; margin-top: 0; } h3 { font-size: .9rem; }
+  ul { padding-left: 1.2rem; margin-bottom: 0; } li + li { margin-top: .35rem; }
+  small, #freshness { color: GrayText; }
+</style>
+<header><h1>Media operations</h1><nav aria-label="Media apps" id="links"></nav></header>
+<p id="freshness" role="status">Loading current status…</p>
+<p id="resources"></p>
+<section id="cards" aria-label="Live status"></section>
+<h2 style="margin-top:1.5rem">Recent activity</h2>
+<small>Advisory notifications since the dashboard started. Not an audit log.</small>
+<ul id="events"></ul>
+<script>
+const byId = id => document.getElementById(id);
+const make = (tag, value) => {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+};
+const list = (values, empty) => {
+  const node = make('ul');
+  node.append(...(values.length ? values : [empty]).map(value => make('li', value)));
+  return node;
+};
+const gib = n => `${(n / 2**30).toFixed(2)} GiB`;
+const labels = {memory: 'Host RAM', library: 'Library disk', staging: 'Download disk'};
+const row = x => `${x.title} · ${x.state}${x.progress === undefined ? '' : ` · ${x.progress}%`}`;
+function render({status, events, watch, request}) {
+  byId('links').replaceChildren(...[[watch, 'Watch in Jellyfin'], [request, 'Request in Seerr']].map(([url, label]) => {
+    const link = make('a', label);
+    link.href = url;
+    return link;
+  }));
+  byId('resources').replaceChildren(...Object.entries(labels).map(([key, label]) => {
+    const item = status[key];
+    return make('span', `${label}: ${item.error || `${gib(item.available)} of ${gib(item.total)} available`}`);
+  }));
+  const cards = [];
+  for (const [key, title] of Object.entries({jellyfin: 'Jellyfin · Now playing', qbittorrent: 'qBittorrent · Recent jobs',
+                                          seerr: 'Seerr · Recent requests', radarr: 'Radarr', sonarr: 'Sonarr'})) {
+    const item = status[key], card = make('article');
+    card.append(make('h2', title));
+    if (item.error) card.append(make('p', item.error));
+    else if (Array.isArray(item)) card.append(list(item.map(row), 'None'));
+    else card.append(make('h3', `Queue (${item.total})`), list(item.queue.map(row), 'Nothing queued'),
+      make('h3', 'Monitored releases · Next 14 days'),
+      list(item.calendar.map(x => `${x.date.slice(0, 10) || 'Date unknown'} · ${x.title}`), 'None in this window'));
+    cards.push(card);
+  }
+  byId('cards').replaceChildren(...cards);
+  const rows = events.map(x => `${new Date(x.time).toLocaleString()} · ${x.source} · ${x.event}${x.title ? ` · ${x.title}` : ''}`);
+  byId('events').replaceChildren(...(rows.length ? rows : ['No events received yet']).map(x => make('li', x)));
+}
+let busy = false;
+async function update() {
+  if (document.hidden || busy) return;
+  busy = true;
+  try {
+    const response = await fetch('/api/status', {signal: AbortSignal.timeout(25000)});
+    if (!response.ok) throw new Error();
+    render(await response.json());
+    byId('freshness').textContent = `Last checked ${new Date().toLocaleTimeString()}`;
+  } catch (_) {
+    byId('freshness').textContent = 'Could not refresh. Any values below are from the last successful check.';
+  } finally { busy = false; }
+}
+update();
+setInterval(update, 30000);
+document.addEventListener('visibilitychange', update);
+</script>
+</html>

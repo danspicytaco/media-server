@@ -294,3 +294,96 @@ images, and app config.
 The DO monitoring agent (`do-agent`) is installed — CPU/memory/disk metrics
 are collected and visible in the DO console and via the metrics API, which
 feeds any future Droplet-resize decision.
+
+## Private media dashboard and cleanup
+
+The optional dashboard shows Jellyfin playback, recent Seerr requests and
+qBittorrent jobs, Radarr/Sonarr queues and a 14-day monitored release calendar,
+plus host RAM and available space on the library and download filesystems.
+**Watch** and **Request** open Jellyfin and Seerr; the dashboard does not play
+or request media itself. It uses one Python container capped at 64 MiB, with
+no database, Docker socket, or background polling when the page is closed.
+
+### Start the dashboard
+
+On your workstation, copy the optional files to an existing deployment
+without restarting the main stack:
+
+```sh
+ansible-playbook -i inventory.ini setup-media-server.playbook.yaml --tags media_ops
+```
+
+In Bash on the VPS, from `~/<server_name>`, enter two different random secrets
+and start the optional project. Keep them in your password manager. Also set
+`SEERR_API_KEY` (Seerr → Settings → General) for live request status, and set
+`JELLYFIN_API_KEY` if the deployed `.env` does not have one. Existing *arr and
+qBittorrent credentials come from the deployed stack; if qBittorrent's user
+differs from the deployed `BAZARR_USERNAME`, set `QBITTORRENT_USERNAME`.
+
+```bash
+read -rsp 'Dashboard password: ' MEDIA_OPS_PASSWORD; printf '\n'
+read -rsp 'Webhook token: ' MEDIA_OPS_HOOK_TOKEN; printf '\n'
+export MEDIA_OPS_PASSWORD MEDIA_OPS_HOOK_TOKEN
+docker compose -f compose.media-ops.yaml up -d
+```
+
+Set `MEDIA_OPS_NETWORK` only if the existing Docker media network is not
+`media-network`. Check that both bind mounts resolve to the intended filesystems
+before starting. Use an engine with current loopback port-publishing isolation.
+Do not add a Traefik route for this service. From your workstation, run
+`ssh -N -L 8780:127.0.0.1:8780 <user>@<host>`, open
+`http://127.0.0.1:8780`, and sign in as `media` with the dashboard password.
+After first load, check `docker stats --no-stream` while Jellyfin is playing.
+Stop the optional project with `docker compose -f compose.media-ops.yaml stop`.
+Commands that parse the Compose file require the same exported secrets.
+If the VPS has a private `.media-ops.env` file provisioned for this dashboard,
+add `--env-file .env --env-file .media-ops.env` to each `docker compose` command
+instead of re-entering secrets. Keep `.media-ops.env` at mode `0600` and out of Git.
+
+### Add an activity feed (optional)
+
+In Radarr and Sonarr, open **Settings → Connect → Webhook**, use `POST` to
+`http://media-ops:8780/hooks/radarr` or `http://media-ops:8780/hooks/sonarr`, and
+set the advanced custom header `X-Media-Ops-Token` to the webhook token. Enable
+grab, import, and title/file removal as desired. In **Seerr → Settings →
+Notifications → Webhook**, use `http://media-ops:8780/hooks/seerr`, the same
+custom header, and the JSON payload below. Use each app's test notification
+to verify delivery without deleting media.
+
+```json
+{"notification_type":"{{notification_type}}","subject":"{{subject}}"}
+```
+
+The latest 50 events are kept in memory and disappear on restart. The feed
+reports what each app observed, not what was proved across all apps. A torrent
+can finish before import; an import can finish before Jellyfin indexes it.
+No webhook runs cleanup or changes any app state.
+
+### Preview or remove one library file
+
+Run from the deployed stack directory. In these examples, `123` is a TMDb movie
+ID and `456` is a TVDb series ID; substitute the actual IDs from the manager's
+external links. Omit `--external-id` only when using the internal manager ID.
+
+```sh
+docker compose -f compose.media-ops.yaml exec media-ops python -B media_cleanup.py movie 123 --external-id
+docker compose -f compose.media-ops.yaml exec media-ops python -B media_cleanup.py tv 456 --external-id --season 2 --episode 3
+```
+
+The default only previews: it shows monitoring, exact library paths, allocated
+bytes and related qBittorrent jobs found by history hash. A history match does
+not prove byte identity, and a missing history entry does not prove staging is
+empty. The command needs the title to still be in Radarr/Sonarr. Leave out
+`--episode` to preview a season; applying to a whole season is not supported.
+
+To remove one file, first unmonitor that movie or episode in its manager, stop
+Jellyfin playback, then repeat the exact command with `--apply` and type the
+confirmation. The command refuses changed files, shared episode files and
+hardlinks. It uses Radarr/Sonarr's file deletion API and checks the path and
+manager again, without clearing requests, removing torrent jobs, or touching
+the catalogue entry. The manager's recycle policy can keep the bytes allocated.
+An already queued import can still replace the file; check the manager queue
+first. The manager may also remove associated sidecars or empty folders.
+If the result is unverified, inspect the exact title and path before retrying.
+For staging disk cleanup, review the exact job in qBittorrent and remove it
+with its files only if you're done seeding and no retained episode needs it.

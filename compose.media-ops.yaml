@@ -1,0 +1,54 @@
+# Standalone opt-in project; run from the deployed stack directory.
+name: media-ops
+services:
+  media-ops:
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    user: "${PUID:?Run from the deployed stack directory}:${PGID:?Run from the deployed stack directory}"
+    working_dir: /app
+    command: [python, -B, -u, media_dashboard.py]
+    restart: unless-stopped
+    init: true
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 32
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8780:8780"
+    environment:
+      SERVER_DOMAIN: "${SERVER_DOMAIN:?Set SERVER_DOMAIN}"
+      RADARR_API_KEY: "${RADARR_API_KEY:-}"
+      SONARR_API_KEY: "${SONARR_API_KEY:-}"
+      JELLYFIN_API_KEY: "${JELLYFIN_API_KEY:-}"
+      SEERR_API_KEY: "${SEERR_API_KEY:-}"
+      QBITTORRENT_USERNAME: "${QBITTORRENT_USERNAME:-${BAZARR_USERNAME:-}}"
+      QBITTORRENT_PASSWORD: "${QBITTORRENT_PASSWORD:-}"
+      MEDIA_OPS_PASSWORD: "${MEDIA_OPS_PASSWORD:?Set a private dashboard password}"
+      MEDIA_OPS_HOOK_TOKEN: "${MEDIA_OPS_HOOK_TOKEN:?Set a different private hook token}"
+    volumes:
+      - type: bind
+        source: ./scripts
+        target: /app
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CONTENT_DIR:?Set CONTENT_DIR}/media
+        target: /data/media
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CONTENT_DIR:?Set CONTENT_DIR}/torrents
+        target: /data/torrents
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /proc/meminfo
+        target: /host-meminfo
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [media]
+networks:
+  media:
+    external: true
+    name: "${MEDIA_OPS_NETWORK:-media-network}"
