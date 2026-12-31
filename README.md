@@ -98,46 +98,21 @@ ansible-playbook -i inventory.ini setup-media-server.playbook.yaml --tags init
 
 ### Updates
 
-Image versions and manifest-list digests are pinned in [`vars.yml`](vars.yml).
-Check available semver tags and digest drift:
+For an approved update or rollback of one running service, use the
+[image-only runbook](docs/image-updates.md). It changes only the selected image
+reference and covers backup and restore of the service's existing data.
+
+Main-stack image tags and digests are pinned in [`vars.yml`](vars.yml). To list
+candidate semver tags and check the **current tag** for digest drift:
 
 ```zsh
 scripts/check-image-updates.py
 ```
 
-Bump the tag and digest deliberately, then re-template the generated compose
-file, pull the updated image on that run only, recreate the stack, and verify
-the health endpoints:
-
-```zsh
-ansible-playbook -i inventory.ini setup-media-server.playbook.yaml --syntax-check
-ansible-playbook -i inventory.ini setup-media-server.playbook.yaml --check --diff --tags config
-ansible-playbook -i inventory.ini setup-media-server.playbook.yaml -e compose_pull_policy=always --tags config,compose,verify
-```
-
-After deployment, inspect the running stack on the server:
-
-```zsh
-cd ~/<server_name>
-docker compose ps
-docker compose logs --since=10m --tail=100
-```
-
-### Rollback
-
-If an image bump breaks a service, revert the version pin in [`vars.yml`](vars.yml)
-and redeploy the generated compose file:
-
-```zsh
-git revert <update-commit>
-ansible-playbook -i inventory.ini setup-media-server.playbook.yaml --tags config,compose,verify
-```
-
-If a container starts but the app data looks wrong after a migration, stop before
-making more changes and restore that app's config directory from your VPS backup.
-The directories to restore are under `~/<server_name>/jellyfin`,
-`~/<server_name>/seerr`, `~/<server_name>/torrent/config`, and
-`~/<server_name>/media-management`.
+The checker does not verify a candidate's digest or platform. The
+[playbook deployment commands](#partial-runs-tags) are for broader changes:
+the `config` and `compose` tags can re-template live settings and recreate
+containers. Do not use them for an image-only update or rollback.
 
 ## Local / LAN Deployment
 
